@@ -1,0 +1,479 @@
+import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  ArrowRight,
+  BookOpen,
+  BrainCircuit,
+  Check,
+  CircleHelp,
+  ClipboardCheck,
+  FileText,
+  GraduationCap,
+  ImagePlus,
+  KeyRound,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Save,
+  Settings,
+  ShieldCheck,
+  Trash2,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
+
+type Shift = 'Sábado Matutino' | 'Sábado Vespertino' | 'Domingo Matutino' | 'Domingo Vespertino';
+type QuestionType = 'multiple' | 'matching' | 'ordering' | 'open';
+type View = 'home' | 'student-login' | 'student-dashboard' | 'teacher-login' | 'teacher' | 'exam' | 'result';
+type TeacherTab = 'students' | 'modules' | 'questions' | 'grades';
+
+type Student = {
+  id: string;
+  fullName: string;
+  credential: string;
+  shift: Shift;
+  username: string;
+  password: string;
+};
+
+type Question = {
+  id: string;
+  type: QuestionType;
+  prompt: string;
+  image?: string;
+  options: string[];
+  correctAnswer: string;
+  keywords: string[];
+};
+
+type Module = {
+  id: string;
+  name: string;
+  teacher: string;
+  description: string;
+  questions: Question[];
+};
+
+type Grade = {
+  id: string;
+  studentId: string;
+  studentName: string;
+  credential: string;
+  moduleId: string;
+  moduleName: string;
+  score: number;
+  answers: Record<string, string>;
+  submittedAt: string;
+};
+
+type Session = { kind: 'student'; studentId: string } | { kind: 'teacher' };
+
+type StudentForm = { fullName: string; credential: string; shift: Shift };
+type QuestionForm = { type: QuestionType; prompt: string; image: string; options: string; correctAnswer: string; keywords: string };
+
+const SHIFTS: Shift[] = ['Sábado Matutino', 'Sábado Vespertino', 'Domingo Matutino', 'Domingo Vespertino'];
+const TEACHER_PIN = '1234';
+const STORAGE_KEYS = { students: 'cic_students', modules: 'cic_modules', grades: 'cic_grades' };
+
+const defaultQuestions: Question[] = [
+  {
+    id: 'q-default-1',
+    type: 'multiple',
+    prompt: '¿Cuál es el objetivo principal del mantenimiento preventivo?',
+    options: ['Anticiparse a las fallas antes de que ocurran', 'Reparar el equipo después de una falla', 'Cambiar todos los componentes', 'Instalar programas nuevos'],
+    correctAnswer: '0',
+    keywords: [],
+  },
+  {
+    id: 'q-default-2',
+    type: 'matching',
+    prompt: 'Relaciona Scandisk con su función principal.',
+    options: ['Examina el disco en busca de errores', 'Elimina archivos temporales', 'Detecta virus', 'Crea respaldos'],
+    correctAnswer: '0',
+    keywords: [],
+  },
+  {
+    id: 'q-default-3',
+    type: 'ordering',
+    prompt: 'Escribe en orden los pasos básicos antes de limpiar el interior de un gabinete.',
+    options: ['Desconectar la corriente', 'Descargar electricidad estática', 'Retirar el polvo', 'Verificar el funcionamiento'],
+    correctAnswer: '1,2,3,4',
+    keywords: [],
+  },
+  {
+    id: 'q-default-4',
+    type: 'open',
+    prompt: 'Menciona dos herramientas utilizadas en mantenimiento correctivo.',
+    options: [],
+    correctAnswer: '',
+    keywords: ['destornillador', 'brocha', 'multimetro', 'aire comprimido', 'antivirus', 'pinzas'],
+  },
+];
+
+const defaultModules: Module[] = [
+  {
+    id: 'module-maintenance',
+    name: 'Mantenimiento Preventivo y Correctivo',
+    teacher: 'Prof. Ing. Claudia Elena Vega López',
+    description: 'Evaluación práctica y teórica sobre cuidado, diagnóstico y reparación de equipos de cómputo.',
+    questions: defaultQuestions,
+  },
+];
+
+function readStorage<T>(key: string, fallback: T): T {
+  try {
+    const saved = localStorage.getItem(key);
+    return saved ? (JSON.parse(saved) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function uid(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function normalize(value: string): string {
+  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+function makeUsername(name: string, existing: Student[] = []): string {
+  const letters = normalize(name).replace(/[^a-z]/g, '');
+  const base = (letters.slice(0, 4) || 'alum').padEnd(4, 'x').slice(0, 4);
+  if (!existing.some((student) => student.username === base)) return base;
+  for (let index = 1; index < letters.length - 3; index += 1) {
+    const candidate = letters.slice(index, index + 4).padEnd(4, 'x');
+    if (!existing.some((student) => student.username === candidate)) return candidate;
+  }
+  return `${base.slice(0, 3)}${Math.floor(Math.random() * 10)}`;
+}
+
+function makePassword(): string {
+  return Math.floor(1000 + Math.random() * 9000).toString();
+}
+
+function questionTypeLabel(type: QuestionType): string {
+  return { multiple: 'Opción múltiple', matching: 'Relación de columnas', ordering: 'Ordenamiento', open: 'Pregunta abierta' }[type];
+}
+
+function scoreQuestion(question: Question, answer: string | undefined): number {
+  if (!answer) return 0;
+  if (question.type === 'open') {
+    const normalizedAnswer = normalize(answer);
+    return question.keywords.some((keyword) => normalizedAnswer.includes(normalize(keyword))) ? 1 : 0;
+  }
+  return answer === question.correctAnswer ? 1 : 0;
+}
+
+function App() {
+  const [view, setView] = useState<View>('home');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [session, setSession] = useState<Session | null>(null);
+  const [students, setStudents] = useState<Student[]>(() => readStorage(STORAGE_KEYS.students, []));
+  const [modules, setModules] = useState<Module[]>(() => readStorage(STORAGE_KEYS.modules, defaultModules));
+  const [grades, setGrades] = useState<Grade[]>(() => readStorage(STORAGE_KEYS.grades, []));
+  const [teacherTab, setTeacherTab] = useState<TeacherTab>('students');
+  const [activeModuleId, setActiveModuleId] = useState<string>('');
+  const [activeGradeId, setActiveGradeId] = useState<string>('');
+  const [examAnswers, setExamAnswers] = useState<Record<string, string>>({});
+  const [notice, setNotice] = useState<string>('');
+
+  useEffect(() => localStorage.setItem(STORAGE_KEYS.students, JSON.stringify(students)), [students]);
+  useEffect(() => localStorage.setItem(STORAGE_KEYS.modules, JSON.stringify(modules)), [modules]);
+  useEffect(() => localStorage.setItem(STORAGE_KEYS.grades, JSON.stringify(grades)), [grades]);
+
+  const activeModule = modules.find((module) => module.id === activeModuleId);
+  const activeGrade = grades.find((grade) => grade.id === activeGradeId);
+  const currentStudent = session?.kind === 'student' ? students.find((student) => student.id === session.studentId) : undefined;
+
+  function go(nextView: View) {
+    setSidebarOpen(false);
+    setNotice('');
+    setView(nextView);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function logout() {
+    setSession(null);
+    setExamAnswers({});
+    setActiveModuleId('');
+    setActiveGradeId('');
+    go('home');
+  }
+
+  function showNotice(message: string) {
+    setNotice(message);
+    window.setTimeout(() => setNotice(''), 3600);
+  }
+
+  function beginExam(moduleId: string) {
+    setActiveModuleId(moduleId);
+    setExamAnswers({});
+    go('exam');
+  }
+
+  function finishExam() {
+    if (!activeModule || !currentStudent) return;
+    const score = activeModule.questions.length
+      ? Math.round((activeModule.questions.reduce((total, question) => total + scoreQuestion(question, examAnswers[question.id]), 0) / activeModule.questions.length) * 100)
+      : 0;
+    const grade: Grade = {
+      id: uid('grade'),
+      studentId: currentStudent.id,
+      studentName: currentStudent.fullName,
+      credential: currentStudent.credential,
+      moduleId: activeModule.id,
+      moduleName: activeModule.name,
+      score,
+      answers: examAnswers,
+      submittedAt: new Date().toISOString(),
+    };
+    setGrades((current) => [grade, ...current]);
+    setActiveGradeId(grade.id);
+    go('result');
+  }
+
+  return (
+    <div className="min-h-screen bg-[#f7f9fc] text-slate-800">
+      <Header session={session} onLogo={() => go('home')} onMenu={() => setSidebarOpen((open) => !open)} onLogout={logout} />
+      <Sidebar open={sidebarOpen} currentView={view} onClose={() => setSidebarOpen(false)} onNavigate={go} />
+      {sidebarOpen && <button aria-label="Cerrar menú" className="fixed inset-0 z-30 bg-slate-950/40 md:bg-slate-950/20" onClick={() => setSidebarOpen(false)} />}
+
+      <main className="min-h-[calc(100vh-74px)] px-4 pb-14 pt-24 sm:px-6 lg:px-8">
+        <div className="mx-auto w-full max-w-7xl">
+          {notice && <Notice message={notice} />}
+          {view === 'home' && <Home />}
+          {view === 'student-login' && <StudentLogin students={students} onLogin={(student) => { setSession({ kind: 'student', studentId: student.id }); go('student-dashboard'); }} />}
+          {view === 'student-dashboard' && currentStudent && <StudentDashboard student={currentStudent} modules={modules} grades={grades} onStart={beginExam} />}
+          {view === 'teacher-login' && <TeacherLogin onLogin={() => { setSession({ kind: 'teacher' }); setTeacherTab('students'); go('teacher'); }} />}
+          {view === 'teacher' && session?.kind === 'teacher' && <TeacherWorkspace
+            tab={teacherTab}
+            setTab={setTeacherTab}
+            students={students}
+            setStudents={setStudents}
+            modules={modules}
+            setModules={setModules}
+            grades={grades}
+            onNotice={showNotice}
+          />}
+          {view === 'exam' && session?.kind === 'student' && activeModule && currentStudent && <ExamView
+            module={activeModule}
+            student={currentStudent}
+            answers={examAnswers}
+            setAnswers={setExamAnswers}
+            onFinish={finishExam}
+          />}
+          {view === 'result' && activeGrade && <ResultView grade={activeGrade} module={modules.find((module) => module.id === activeGrade.moduleId)} />}
+        </div>
+      </main>
+    </div>
+  );
+}
+
+function Header({ session, onLogo, onMenu, onLogout }: { session: Session | null; onLogo: () => void; onMenu: () => void; onLogout: () => void }) {
+  return (
+    <header className="fixed inset-x-0 top-0 z-50 h-[74px] border-b border-slate-200 bg-white/95 backdrop-blur">
+      <div className="mx-auto flex h-full max-w-[1500px] items-center gap-3 px-4 sm:px-6">
+        <button aria-label="Abrir menú" onClick={onMenu} className="icon-button bg-slate-900 text-white hover:bg-slate-700"><Menu size={21} /></button>
+        <button onClick={onLogo} className="flex min-w-0 items-center gap-3 text-left" aria-label="Ir a Inicio">
+          <img src="/CIC_LOGO.jpg" alt="Logotipo CIC" className="h-11 w-11 rounded-none object-contain shadow-sm ring-1 ring-slate-200" />
+          <div className="hidden min-w-0 md:block">
+            <p className="truncate text-sm font-extrabold text-slate-900 lg:text-base">Colegio Iberoamericano en Computación</p>
+            <p className="text-xs font-bold text-[#E65100]">Campus Zimapán</p>
+          </div>
+        </button>
+        {session && <button onClick={onLogout} className="ml-auto inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 transition hover:border-[#E65100] hover:text-[#E65100] sm:px-4 sm:text-sm"><LogOut size={16} /> <span>Cerrar Sesión</span></button>}
+      </div>
+    </header>
+  );
+}
+
+function Sidebar({ open, currentView, onClose, onNavigate }: { open: boolean; currentView: View; onClose: () => void; onNavigate: (view: View) => void }) {
+  const items: { label: string; view: View; icon: typeof LayoutDashboard }[] = [
+    { label: 'Inicio', view: 'home', icon: LayoutDashboard },
+    { label: 'Acceso de Alumnos', view: 'student-login', icon: GraduationCap },
+    { label: 'Configuración / Docente', view: 'teacher-login', icon: Settings },
+  ];
+  return (
+    <aside className={`fixed bottom-0 left-0 top-0 z-40 w-[min(320px,86vw)] bg-slate-950 text-white shadow-2xl transition-transform duration-300 ${open ? 'translate-x-0' : '-translate-x-full'}`}>
+      <div className="flex h-[74px] items-center gap-3 border-b border-white/10 px-5">
+        <img src="/CIC_LOGO.jpg" alt="Logotipo CIC" className="h-11 w-11 rounded-none object-contain" />
+        <div><p className="text-sm font-extrabold">CIC Campus Zimapán</p><p className="text-[11px] text-slate-400">Portal académico</p></div>
+        <button aria-label="Cerrar menú" onClick={onClose} className="icon-button ml-auto text-slate-400 hover:bg-white/10 hover:text-white"><X size={19} /></button>
+      </div>
+      <nav className="space-y-2 p-4">
+        {items.map(({ label, view, icon: Icon }) => {
+          const selected = currentView === view || (view === 'student-login' && ['student-dashboard', 'exam', 'result'].includes(currentView)) || (view === 'teacher-login' && currentView === 'teacher');
+          return <button key={view} onClick={() => onNavigate(view)} className={`flex w-full items-center gap-3 rounded-2xl px-4 py-3.5 text-left text-sm font-bold transition ${selected ? 'bg-white text-slate-950' : 'text-slate-300 hover:bg-white/10 hover:text-white'}`}><Icon size={19} className={selected ? 'text-[#E65100]' : 'text-[#FBC02D]'} /><span>{label}</span></button>;
+        })}
+      </nav>
+    </aside>
+  );
+}
+
+function Home() {
+  return (
+    <section className="flex min-h-[calc(100vh-160px)] items-center justify-center py-10">
+      <div className="home-mark text-center">
+        <img src="/CIC_LOGO.jpg" alt="Logotipo oficial del Colegio Iberoamericano en Computación" className="mx-auto h-48 w-48 rounded-none object-contain shadow-2xl ring-8 ring-white sm:h-56 sm:w-56" />
+        <h1 className="mt-8 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-4xl">Colegio Iberoamericano en Computación</h1>
+        <p className="mt-2 text-lg font-extrabold text-[#E65100] sm:text-2xl">Campus Zimapán</p>
+        <p className="mx-auto mt-7 max-w-2xl text-base italic leading-relaxed text-slate-500 sm:text-lg">“No importa en la vida cuánto sabes, sino cuánto aplicas lo que sabes.”</p>
+      </div>
+    </section>
+  );
+}
+
+function Notice({ message }: { message: string }) {
+  return <div className="mb-5 flex items-center gap-3 rounded-2xl border border-[#4CAF50]/30 bg-[#4CAF50]/10 px-4 py-3 text-sm font-semibold text-[#2E7D32]"><Check size={17} />{message}</div>;
+}
+
+function TeacherLogin({ onLogin }: { onLogin: () => void }) {
+  const [pin, setPin] = useState('');
+  const [error, setError] = useState('');
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pin === TEACHER_PIN) onLogin();
+    else setError('El PIN no es correcto.');
+  }
+  return <AuthCard icon={<ShieldCheck size={25} />} title="Configuración / Docente" description="Ingresa el PIN institucional para continuar." onSubmit={submit} buttonLabel="Acceder a Gestión Académica" error={error}>
+    <label className="field-label" htmlFor="teacher-pin">PIN de acceso</label>
+    <input id="teacher-pin" className="field-input text-center text-2xl tracking-[0.45em]" inputMode="numeric" maxLength={4} type="password" value={pin} onChange={(event) => setPin(event.target.value.replace(/\D/g, ''))} placeholder="••••" />
+  </AuthCard>;
+}
+
+function StudentLogin({ students, onLogin }: { students: Student[]; onLogin: (student: Student) => void }) {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const student = students.find((item) => item.username === username.toLowerCase() && item.password === password);
+    if (!student) { setError('Usuario o contraseña incorrectos. Solicita tus accesos al docente.'); return; }
+    onLogin(student);
+  }
+  return <AuthCard icon={<KeyRound size={25} />} title="Acceso de Alumnos" description="Usa el usuario y contraseña entregados por tu docente." onSubmit={submit} buttonLabel="Ingresar al portal" error={error}>
+    <label className="field-label" htmlFor="student-user">Usuario</label>
+    <input id="student-user" className="field-input uppercase" maxLength={4} value={username} onChange={(event) => setUsername(event.target.value.replace(/[^a-z]/gi, '').slice(0, 4))} placeholder="abcd" />
+    <label className="field-label mt-4" htmlFor="student-password">Contraseña</label>
+    <input id="student-password" className="field-input" inputMode="numeric" maxLength={4} type="password" value={password} onChange={(event) => setPassword(event.target.value.replace(/\D/g, '').slice(0, 4))} placeholder="0000" />
+  </AuthCard>;
+}
+
+function AuthCard({ icon, title, description, children, onSubmit, buttonLabel, error }: { icon: React.ReactNode; title: string; description: string; children: React.ReactNode; onSubmit: (event: FormEvent<HTMLFormElement>) => void; buttonLabel: string; error: string }) {
+  return <section className="mx-auto flex max-w-md justify-center py-10"><div className="w-full rounded-3xl border border-slate-200 bg-white p-6 shadow-card sm:p-8"><div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-950 text-[#FBC02D]">{icon}</div><h1 className="mt-5 text-center text-2xl font-extrabold text-slate-900">{title}</h1><p className="mt-2 text-center text-sm leading-relaxed text-slate-500">{description}</p><form onSubmit={onSubmit} className="mt-7"><div>{children}</div>{error && <p className="mt-4 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-sm font-semibold text-red-700">{error}</p>}<button className="primary-button mt-6 w-full" type="submit">{buttonLabel}<ArrowRight size={17} /></button></form></div></section>;
+}
+
+function StudentDashboard({ student, modules, grades, onStart }: { student: Student; modules: Module[]; grades: Grade[]; onStart: (moduleId: string) => void }) {
+  return <section className="space-y-6"><div className="rounded-3xl bg-slate-950 p-6 text-white shadow-card sm:p-8"><p className="text-xs font-bold uppercase tracking-[0.2em] text-[#FBC02D]">Portal del alumno</p><h1 className="mt-2 text-2xl font-extrabold sm:text-3xl">Hola, {student.fullName.split(' ')[0]}</h1><div className="mt-5 flex flex-wrap gap-x-5 gap-y-2 text-sm text-slate-300"><span><b className="text-white">Usuario:</b> {student.username}</span><span><b className="text-white">Matrícula:</b> {student.credential}</span><span><b className="text-white">Turno:</b> {student.shift}</span></div></div><div><div className="mb-4 flex items-end justify-between gap-4"><div><p className="eyebrow">Módulos disponibles</p><h2 className="section-title">Elige una evaluación</h2></div><span className="rounded-full bg-[#0288D1]/10 px-3 py-1 text-xs font-bold text-[#01579B]">{modules.length} módulos</span></div>{modules.length === 0 ? <EmptyState icon={<BookOpen size={25} />} title="No hay módulos disponibles" description="Solicita al docente que publique un módulo." /> : <div className="grid gap-4 md:grid-cols-2">{modules.map((module) => { const latest = grades.find((grade) => grade.studentId === student.id && grade.moduleId === module.id); return <div key={module.id} className="flex flex-col rounded-3xl border border-slate-200 bg-white p-5 shadow-card transition hover:-translate-y-0.5 hover:border-[#0288D1]/50"><div className="flex items-start gap-3"><div className="icon-tile bg-[#E65100]/10 text-[#E65100]"><BookOpen size={20} /></div><div className="min-w-0"><h3 className="font-extrabold text-slate-900">{module.name}</h3><p className="mt-1 text-sm text-slate-500">{module.description}</p></div></div><div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4"><span className="text-xs font-bold text-slate-500">{module.questions.length} preguntas · {module.teacher}</span>{latest ? <span className="rounded-full bg-[#4CAF50]/10 px-3 py-1 text-xs font-extrabold text-[#2E7D32]">Último resultado: {latest.score}/100</span> : <button className="primary-button px-4 py-2.5 text-sm" onClick={() => onStart(module.id)}>Iniciar examen <ArrowRight size={15} /></button>}</div></div>; })}</div>}</div></section>;
+}
+
+function TeacherWorkspace({ tab, setTab, students, setStudents, modules, setModules, grades, onNotice }: { tab: TeacherTab; setTab: (tab: TeacherTab) => void; students: Student[]; setStudents: React.Dispatch<React.SetStateAction<Student[]>>; modules: Module[]; setModules: React.Dispatch<React.SetStateAction<Module[]>>; grades: Grade[]; onNotice: (message: string) => void }) {
+  const tabs: { id: TeacherTab; label: string; icon: typeof Users }[] = [
+    { id: 'students', label: 'Alumnos', icon: Users }, { id: 'modules', label: 'Módulos', icon: BookOpen }, { id: 'questions', label: 'Banco de Preguntas', icon: BrainCircuit }, { id: 'grades', label: 'Calificaciones', icon: ClipboardCheck },
+  ];
+  return <section className="space-y-6"><div className="flex flex-col gap-2"><h1 className="section-title text-3xl sm:text-4xl">Gestión Académica</h1></div><div className="tab-strip">{tabs.map(({ id, label, icon: Icon }) => <button key={id} onClick={() => setTab(id)} className={`tab-button ${tab === id ? 'tab-active' : ''}`}><Icon size={17} /><span>{label}</span></button>)}</div>{tab === 'students' && <StudentsTab students={students} setStudents={setStudents} onNotice={onNotice} />}{tab === 'modules' && <ModulesTab modules={modules} setModules={setModules} onNotice={onNotice} />}{tab === 'questions' && <QuestionsTab modules={modules} setModules={setModules} onNotice={onNotice} />}{tab === 'grades' && <GradesTab modules={modules} grades={grades} />}</section>;
+}
+
+function StudentsTab({ students, setStudents, onNotice }: { students: Student[]; setStudents: React.Dispatch<React.SetStateAction<Student[]>>; onNotice: (message: string) => void }) {
+  const emptyForm: StudentForm = { fullName: '', credential: '', shift: SHIFTS[0] };
+  const [form, setForm] = useState<StudentForm>(emptyForm);
+  const [generated, setGenerated] = useState<{ username: string; password: string } | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  function updateField(event: ChangeEvent<HTMLInputElement | HTMLSelectElement>) { setForm((current) => ({ ...current, [event.target.name]: event.target.value } as StudentForm)); }
+  function generateAccess() {
+    if (!form.fullName.trim() || !form.credential.trim() || !form.shift) { onNotice('Completa nombre, credencial y turno antes de generar accesos.'); return; }
+    setGenerated({ username: editingId ? students.find((student) => student.id === editingId)?.username || makeUsername(form.fullName, students) : makeUsername(form.fullName, students), password: makePassword() });
+  }
+  function saveStudent(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!generated) { onNotice('Primero genera los accesos del alumno.'); return; }
+    if (editingId) setStudents((current) => current.map((student) => student.id === editingId ? { ...student, ...form, username: generated.username, password: generated.password } : student));
+    else setStudents((current) => [...current, { id: uid('student'), ...form, fullName: form.fullName.trim(), credential: form.credential.trim().toUpperCase(), username: generated.username, password: generated.password }]);
+    onNotice(editingId ? 'Datos del alumno actualizados.' : 'Cuenta de alumno creada correctamente.');
+    setForm(emptyForm); setGenerated(null); setEditingId(null);
+  }
+  function editStudent(student: Student) { setEditingId(student.id); setForm({ fullName: student.fullName, credential: student.credential, shift: student.shift }); setGenerated({ username: student.username, password: student.password }); }
+  function regeneratePassword(studentId: string) { setStudents((current) => current.map((student) => student.id === studentId ? { ...student, password: makePassword() } : student)); onNotice('Contraseña regenerada correctamente.'); }
+  function deleteStudent(studentId: string) { setStudents((current) => current.filter((student) => student.id !== studentId)); onNotice('Alumno eliminado de la lista.'); }
+  return <div className="grid items-start gap-6 xl:grid-cols-[360px_1fr]"><div className="panel-card"><div className="mb-5 flex items-center gap-3"><div className="icon-tile bg-[#4CAF50]/10 text-[#2E7D32]"><UserPlus size={19} /></div><div><h2 className="font-extrabold">{editingId ? 'Editar alumno' : 'Crear cuenta'}</h2><p className="text-xs text-slate-500">Genera credenciales de acceso.</p></div></div><form onSubmit={saveStudent} className="space-y-4"><div><label className="field-label" htmlFor="student-name">Nombre Completo</label><input id="student-name" name="fullName" className="field-input" value={form.fullName} onChange={updateField} placeholder="Nombre y apellidos" /></div><div><label className="field-label" htmlFor="student-credential">No. de Credencial</label><input id="student-credential" name="credential" className="field-input uppercase" value={form.credential} onChange={updateField} placeholder="CIC-2026-001" /></div><div><label className="field-label" htmlFor="student-shift">Turno</label><select id="student-shift" name="shift" className="field-input" value={form.shift} onChange={updateField}>{SHIFTS.map((shift) => <option key={shift}>{shift}</option>)}</select></div><button type="button" className="secondary-button w-full" onClick={generateAccess}><KeyRound size={16} />Generar Accesos</button>{generated && <div className="rounded-2xl border border-[#0288D1]/20 bg-[#0288D1]/5 p-4"><p className="text-xs font-bold uppercase tracking-wider text-[#01579B]">Accesos generados</p><div className="mt-3 grid grid-cols-2 gap-3"><div><p className="text-[11px] text-slate-500">Usuario</p><p className="font-mono text-lg font-extrabold uppercase text-slate-900">{generated.username}</p></div><div><p className="text-[11px] text-slate-500">Contraseña</p><p className="font-mono text-lg font-extrabold text-slate-900">{generated.password}</p></div></div></div>}<button type="submit" className="primary-button w-full"><Save size={16} />{editingId ? 'Guardar cambios' : 'Crear Cuenta de Alumno'}</button>{editingId && <button type="button" className="text-button w-full" onClick={() => { setEditingId(null); setForm(emptyForm); setGenerated(null); }}>Cancelar edición</button>}</form></div><div className="panel-card overflow-hidden"><div className="mb-5 flex items-center justify-between gap-4"><div><p className="eyebrow">Roster oficial</p><h2 className="section-subtitle">Alumnos registrados</h2></div><span className="count-pill">{students.length}</span></div>{students.length === 0 ? <EmptyState icon={<Users size={25} />} title="Sin alumnos registrados" description="Crea la primera cuenta para habilitar el acceso al examen." /> : <div className="responsive-table"><table><thead><tr><th>Alumno</th><th>Credencial</th><th>Turno</th><th>Accesos</th><th>Acciones</th></tr></thead><tbody>{students.map((student) => <tr key={student.id}><td><p className="font-bold text-slate-900">{student.fullName}</p><p className="text-xs text-slate-500">{student.username}</p></td><td className="font-mono text-xs font-bold text-[#01579B]">{student.credential}</td><td><span className="soft-badge">{student.shift}</span></td><td className="font-mono text-xs">{student.password}</td><td><div className="flex gap-1.5"><button className="mini-button" title="Editar datos" onClick={() => editStudent(student)}><Pencil size={14} /></button><button className="mini-button" title="Regenerar contraseña" onClick={() => regeneratePassword(student.id)}><RefreshCw size={14} /></button><button className="mini-button danger" title="Eliminar" onClick={() => deleteStudent(student.id)}><Trash2 size={14} /></button></div></td></tr>)}</tbody></table></div>}</div></div>;
+}
+
+function ModulesTab({ modules, setModules, onNotice }: { modules: Module[]; setModules: React.Dispatch<React.SetStateAction<Module[]>>; onNotice: (message: string) => void }) {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [form, setForm] = useState({ name: '', teacher: '', description: '' });
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!form.name.trim() || !form.teacher.trim() || !form.description.trim()) { onNotice('Completa todos los campos del módulo.'); return; }
+    if (editingId) {
+      setModules((current) => current.map((module) => module.id === editingId ? { ...module, name: form.name.trim(), teacher: form.teacher.trim(), description: form.description.trim() } : module));
+      onNotice('Módulo actualizado correctamente.');
+    } else {
+      setModules((current) => [...current, { id: uid('module'), name: form.name.trim(), teacher: form.teacher.trim(), description: form.description.trim(), questions: [] }]);
+      onNotice('Módulo creado correctamente.');
+    }
+    setForm({ name: '', teacher: '', description: '' });
+    setEditingId(null);
+  }
+  function editModule(module: Module) {
+    setEditingId(module.id);
+    setForm({ name: module.name, teacher: module.teacher, description: module.description });
+  }
+  function cancelEdit() {
+    setEditingId(null);
+    setForm({ name: '', teacher: '', description: '' });
+  }
+  return <div className="grid items-start gap-6 lg:grid-cols-[380px_1fr]"><div className="panel-card"><div className="mb-5 flex items-center gap-3"><div className="icon-tile bg-[#0288D1]/10 text-[#01579B]">{editingId ? <Pencil size={19} /> : <Plus size={19} />}</div><div><h2 className="font-extrabold">{editingId ? 'Editar módulo' : 'Crear módulo'}</h2><p className="text-xs text-slate-500">Añade una nueva evaluación.</p></div></div><form onSubmit={submit} className="space-y-4"><div><label className="field-label" htmlFor="module-name">Nombre del Módulo</label><input id="module-name" className="field-input" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></div><div><label className="field-label" htmlFor="module-teacher">Profesor Asignado</label><input id="module-teacher" className="field-input" value={form.teacher} onChange={(event) => setForm({ ...form, teacher: event.target.value })} /></div><div><label className="field-label" htmlFor="module-description">Descripción del Módulo</label><textarea id="module-description" className="field-input min-h-28 resize-y" value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></div><button className="primary-button w-full" type="submit">{editingId ? <Save size={16} /> : <Plus size={16} />}{editingId ? 'Guardar cambios' : 'Crear Módulo'}</button>{editingId && <button type="button" className="text-button w-full" onClick={cancelEdit}>Cancelar edición</button>}</form></div><div className="grid gap-4 md:grid-cols-2">{modules.map((module) => <div key={module.id} className="panel-card flex flex-col"><div className="flex items-start gap-3"><div className="icon-tile bg-[#FBC02D]/20 text-[#9A6B00]"><BookOpen size={18} /></div><div><h2 className="font-extrabold text-slate-900">{module.name}</h2><p className="mt-1 text-xs font-bold text-[#E65100]">{module.teacher}</p></div><button type="button" className="mini-button ml-auto" title="Editar módulo" onClick={() => editModule(module)}><Pencil size={14} /></button></div><p className="mt-4 flex-1 text-sm leading-relaxed text-slate-500">{module.description}</p><div className="mt-5 flex items-center justify-between border-t border-slate-100 pt-4 text-xs font-bold text-slate-500"><span>{module.questions.length} preguntas</span><span className="soft-badge">Publicado</span></div></div>)}</div></div>;
+}
+
+function QuestionsTab({ modules, setModules, onNotice }: { modules: Module[]; setModules: React.Dispatch<React.SetStateAction<Module[]>>; onNotice: (message: string) => void }) {
+  const [selectedId, setSelectedId] = useState(modules[0]?.id || '');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [form, setForm] = useState<QuestionForm>({ type: 'multiple', prompt: '', image: '', options: '', correctAnswer: '', keywords: '' });
+  const selectedModule = modules.find((module) => module.id === selectedId);
+  function resetForm() { setEditingId(null); setForm({ type: 'multiple', prompt: '', image: '', options: '', correctAnswer: '', keywords: '' }); }
+  function handleImageUpload(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) { onNotice('La imagen debe pesar menos de 2 MB.'); event.target.value = ''; return; }
+    const reader = new FileReader();
+    reader.onload = () => setForm((current) => ({ ...current, image: String(reader.result) }));
+    reader.readAsDataURL(file);
+  }
+  function improveWithAI() { if (!form.prompt.trim()) { onNotice('Escribe primero el enunciado que quieres mejorar.'); return; } setForm((current) => ({ ...current, prompt: current.prompt.trim().replace(/\.$/, '') + '. Selecciona la respuesta más adecuada y aplica el concepto en un caso práctico.', options: current.type === 'multiple' && !current.options.trim() ? 'Respuesta correcta\nDistractor relacionado\nDistractor común\nDistractor incorrecto' : current.options })); onNotice('El asistente mejoró la redacción y preparó una estructura de respuestas.'); }
+  function saveQuestion(event: FormEvent<HTMLFormElement>) { event.preventDefault(); if (!selectedModule || !form.prompt.trim()) { onNotice('Selecciona un módulo y escribe la pregunta.'); return; } const question: Question = { id: editingId || uid('question'), type: form.type, prompt: form.prompt.trim(), image: form.image, options: form.options.split('\n').map((value) => value.trim()).filter(Boolean), correctAnswer: form.correctAnswer.trim(), keywords: form.keywords.split(',').map((value) => value.trim()).filter(Boolean) }; setModules((current) => current.map((module) => module.id === selectedModule.id ? { ...module, questions: editingId ? module.questions.map((item) => item.id === editingId ? question : item) : [...module.questions, question] } : module)); onNotice(editingId ? 'Pregunta actualizada.' : 'Pregunta agregada al banco.'); resetForm(); }
+  function editQuestion(question: Question) { setEditingId(question.id); setForm({ type: question.type, prompt: question.prompt, image: question.image || '', options: question.options.join('\n'), correctAnswer: question.correctAnswer, keywords: question.keywords.join(', ') }); }
+  function deleteQuestion(questionId: string) { if (!selectedModule) return; setModules((current) => current.map((module) => module.id === selectedModule.id ? { ...module, questions: module.questions.filter((question) => question.id !== questionId) } : module)); onNotice('Pregunta eliminada del banco.'); }
+  return <div className="space-y-6"><div className="panel-card flex flex-col gap-4 sm:flex-row sm:items-end"><div className="flex-1"><label className="field-label" htmlFor="question-module">Módulo del examen</label><select id="question-module" className="field-input" value={selectedId} onChange={(event) => { setSelectedId(event.target.value); resetForm(); }}><option value="">Selecciona un módulo</option>{modules.map((module) => <option key={module.id} value={module.id}>{module.name}</option>)}</select></div><div className="rounded-2xl bg-slate-50 px-4 py-3 text-sm text-slate-500"><BrainCircuit size={17} className="mr-2 inline text-[#E65100]" />Editor asistido</div></div>{selectedModule && <div className="grid items-start gap-6 xl:grid-cols-[1fr_380px]"><div className="panel-card"><div className="mb-5 flex items-center justify-between gap-3"><div><p className="eyebrow">{selectedModule.name}</p><h2 className="section-subtitle">Preguntas del examen</h2></div><span className="count-pill">{selectedModule.questions.length}</span></div>{selectedModule.questions.length === 0 ? <EmptyState icon={<CircleHelp size={25} />} title="Banco vacío" description="Agrega la primera pregunta con el editor." /> : <div className="space-y-3">{selectedModule.questions.map((question, index) => <div key={question.id} className="rounded-2xl border border-slate-200 p-4"><div className="flex items-start gap-3"><span className="number-dot">{index + 1}</span><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><span className="soft-badge">{questionTypeLabel(question.type)}</span></div><p className="mt-2 font-bold text-slate-900">{question.prompt}</p>{question.image && <img src={question.image} alt="Imagen adjunta" className="mt-3 max-h-28 w-full rounded-xl border border-slate-200 object-contain" />}<p className="mt-1 text-xs text-slate-500">{question.type === 'open' ? `${question.keywords.length} palabras clave` : `${question.options.length} opciones`}</p></div><div className="flex gap-1.5"><button className="mini-button" onClick={() => editQuestion(question)}><Pencil size={14} /></button><button className="mini-button danger" onClick={() => deleteQuestion(question.id)}><Trash2 size={14} /></button></div></div></div>)}</div>}</div><div className="panel-card"><div className="mb-5 flex items-center justify-between gap-3"><div><p className="eyebrow">Editor</p><h2 className="section-subtitle">{editingId ? 'Editar pregunta' : 'Nueva pregunta'}</h2></div><button type="button" className="ai-button" onClick={improveWithAI}><BrainCircuit size={15} />Mejorar con IA</button></div><form onSubmit={saveQuestion} className="space-y-4"><div><label className="field-label" htmlFor="question-type">Tipo de pregunta</label><select id="question-type" className="field-input" value={form.type} onChange={(event) => setForm({ ...form, type: event.target.value as QuestionType })}><option value="multiple">Opción múltiple</option><option value="matching">Relación de columnas</option><option value="ordering">Ordenamiento</option><option value="open">Pregunta abierta</option></select></div><div><label className="field-label" htmlFor="question-prompt">Enunciado</label><textarea id="question-prompt" className="field-input min-h-28 resize-y" value={form.prompt} onChange={(event) => setForm({ ...form, prompt: event.target.value })} placeholder="Escribe la pregunta del examen" /></div><div><label className="field-label flex items-center gap-2" htmlFor="question-image"><ImagePlus size={15} className="text-[#0288D1]" />Agregar imagen</label><div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-3"><input id="question-image" type="file" accept="image/*" onChange={handleImageUpload} className="block w-full text-sm text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-[#0288D1] file:px-3 file:py-2 file:font-bold file:text-white hover:file:bg-[#01579B]" /><p className="mt-2 text-xs text-slate-500">JPG, PNG o WEBP · máximo 2 MB</p>{form.image && <div className="relative mt-3 overflow-hidden rounded-xl border border-slate-200 bg-white"><img src={form.image} alt="Vista previa de la pregunta" className="max-h-48 w-full object-contain" /><button type="button" aria-label="Eliminar imagen" className="absolute right-2 top-2 inline-flex h-8 w-8 items-center justify-center rounded-lg bg-slate-950/80 text-white hover:bg-red-600" onClick={() => setForm((current) => ({ ...current, image: '' }))}><X size={15} /></button></div>}</div></div>{form.type !== 'open' && <div><label className="field-label" htmlFor="question-options">Opciones o pasos <span className="font-normal text-slate-400">(una por línea)</span></label><textarea id="question-options" className="field-input min-h-32 resize-y" value={form.options} onChange={(event) => setForm({ ...form, options: event.target.value })} placeholder="Opción 1\nOpción 2\nOpción 3" /></div>}<div><label className="field-label" htmlFor="question-correct">Respuesta correcta</label><input id="question-correct" className="field-input" value={form.correctAnswer} onChange={(event) => setForm({ ...form, correctAnswer: event.target.value })} placeholder={form.type === 'multiple' || form.type === 'matching' ? 'Índice: 0, 1, 2…' : 'Ej. 1,2,3,4'} /></div>{form.type === 'open' && <div><label className="field-label" htmlFor="question-keywords">Palabras clave <span className="font-normal text-slate-400">(separadas por coma)</span></label><input id="question-keywords" className="field-input" value={form.keywords} onChange={(event) => setForm({ ...form, keywords: event.target.value })} placeholder="destornillador, brocha, antivirus" /></div>}<div className="flex gap-2"><button type="submit" className="primary-button flex-1"><Save size={16} />{editingId ? 'Guardar pregunta' : 'Agregar pregunta'}</button>{editingId && <button type="button" className="secondary-button px-4" onClick={resetForm}><X size={16} /></button>}</div></form></div></div>}</div>;
+}
+
+function GradesTab({ modules, grades }: { modules: Module[]; grades: Grade[] }) {
+  const [filter, setFilter] = useState('all');
+  const filtered = filter === 'all' ? grades : grades.filter((grade) => grade.moduleId === filter);
+  return <div className="panel-card"><div className="mb-5 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between"><div><p className="eyebrow">Seguimiento académico</p><h2 className="section-subtitle">Resultados de exámenes</h2></div><div className="w-full sm:max-w-xs"><label className="field-label" htmlFor="grade-filter">Filtrar por módulo</label><select id="grade-filter" className="field-input" value={filter} onChange={(event) => setFilter(event.target.value)}><option value="all">Todos los módulos</option>{modules.map((module) => <option key={module.id} value={module.id}>{module.name}</option>)}</select></div></div>{filtered.length === 0 ? <EmptyState icon={<ClipboardCheck size={25} />} title="Sin calificaciones" description="Los resultados aparecerán cuando un alumno finalice un examen." /> : <div className="responsive-table"><table><thead><tr><th>Alumno</th><th>Módulo</th><th>Calificación</th><th>Fecha</th><th>Estado</th></tr></thead><tbody>{filtered.map((grade) => <tr key={grade.id}><td><p className="font-bold text-slate-900">{grade.studentName}</p><p className="font-mono text-xs text-slate-500">{grade.credential}</p></td><td className="max-w-xs text-sm">{grade.moduleName}</td><td><span className={`text-lg font-extrabold ${grade.score >= 60 ? 'text-[#2E7D32]' : 'text-[#E65100]'}`}>{grade.score}<span className="text-xs text-slate-400">/100</span></span></td><td className="whitespace-nowrap text-xs text-slate-500">{new Date(grade.submittedAt).toLocaleDateString('es-MX')}</td><td><span className={`soft-badge ${grade.score >= 60 ? 'success' : 'warning'}`}>{grade.score >= 60 ? 'Aprobado' : 'Reforzar'}</span></td></tr>)}</tbody></table></div>}</div>;
+}
+
+function ExamView({ module, student, answers, setAnswers, onFinish }: { module: Module; student: Student; answers: Record<string, string>; setAnswers: React.Dispatch<React.SetStateAction<Record<string, string>>>; onFinish: () => void }) {
+  const [attempted, setAttempted] = useState(false);
+  const answered = module.questions.filter((question) => answers[question.id]?.trim()).length;
+  function updateAnswer(questionId: string, value: string) { setAnswers((current) => ({ ...current, [questionId]: value })); }
+  return <section className="mx-auto max-w-4xl space-y-6"><div className="rounded-3xl bg-slate-950 p-6 text-white shadow-card sm:p-8"><p className="text-xs font-bold uppercase tracking-[0.2em] text-[#FBC02D]">Evaluación asignada</p><h1 className="mt-2 text-2xl font-extrabold sm:text-3xl">{module.name}</h1><div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm text-slate-300"><span>{student.fullName}</span><span>{module.questions.length} preguntas</span><span>{answered}/{module.questions.length} contestadas</span></div><div className="mt-5 h-2 overflow-hidden rounded-full bg-white/10"><div className="h-full rounded-full bg-[#FBC02D] transition-all" style={{ width: `${module.questions.length ? (answered / module.questions.length) * 100 : 0}%` }} /></div></div><div className="space-y-4">{module.questions.map((question, index) => <QuestionCard key={question.id} question={question} index={index} value={answers[question.id] || ''} onChange={(value) => updateAnswer(question.id, value)} />)}</div>{attempted && answered < module.questions.length && <p className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700">Contesta todas las preguntas para finalizar la evaluación.</p>}<button className="primary-button w-full justify-center py-4 text-base" onClick={() => { if (answered < module.questions.length) setAttempted(true); else onFinish(); }}>Finalizar evaluación <Check size={18} /></button></section>;
+}
+
+function QuestionCard({ question, index, value, onChange }: { question: Question; index: number; value: string; onChange: (value: string) => void }) {
+  return <article className="panel-card"><div className="mb-4 flex items-start gap-3"><span className="number-dot">{index + 1}</span><div className="flex-1"><span className="soft-badge">{questionTypeLabel(question.type)}</span><h2 className="mt-2 text-base font-extrabold text-slate-900 sm:text-lg">{question.prompt}</h2></div></div>{question.image && <img src={question.image} alt="Imagen de apoyo" className="mb-4 max-h-72 w-full rounded-2xl border border-slate-200 object-contain" />}{question.type === 'multiple' || question.type === 'matching' ? <div className="grid gap-2 sm:grid-cols-2">{question.options.map((option, optionIndex) => <label key={option} className={`choice-card ${value === String(optionIndex) ? 'choice-selected' : ''}`}><input type="radio" name={question.id} checked={value === String(optionIndex)} onChange={() => onChange(String(optionIndex))} /><span className="choice-marker">{String.fromCharCode(65 + optionIndex)}</span><span>{option}</span></label>)}</div> : question.type === 'ordering' ? <div><p className="mb-2 text-xs font-semibold text-slate-500">Escribe los números en el orden correcto, separados por comas.</p><input className="field-input" value={value} onChange={(event) => onChange(event.target.value)} placeholder="Ej. 1,2,3,4" /></div> : <textarea className="field-input min-h-28 resize-y" value={value} onChange={(event) => onChange(event.target.value)} placeholder="Escribe tu respuesta" />}</article>;
+}
+
+function ResultView({ grade, module }: { grade: Grade; module: Module | undefined }) {
+  const answeredQuestions = module?.questions || [];
+  return <section className="mx-auto max-w-5xl space-y-6"><div id="printable-result" className="space-y-6"><div className="rounded-3xl bg-slate-950 p-7 text-white shadow-card sm:p-10"><div className="flex flex-col items-center gap-5 text-center sm:flex-row sm:text-left"><img src="/CIC_LOGO.jpg" alt="Logotipo CIC" className="h-24 w-24 rounded-none object-contain ring-4 ring-white/10" /><div className="flex-1"><p className="text-xs font-bold uppercase tracking-[0.2em] text-[#FBC02D]">Comprobante oficial</p><h1 className="mt-2 text-2xl font-extrabold sm:text-3xl">{grade.moduleName}</h1><p className="mt-2 text-sm text-slate-300">Colegio Iberoamericano en Computación · Campus Zimapán</p></div><div className="sm:text-right"><p className="text-xs font-bold uppercase tracking-wider text-slate-400">Calificación final</p><p className="text-6xl font-extrabold text-[#FBC02D]">{grade.score}<span className="text-2xl text-white/50">/100</span></p></div></div><div className="mt-7 grid gap-3 border-t border-white/10 pt-5 text-sm text-slate-300 sm:grid-cols-3"><span><b className="text-white">Alumno:</b> {grade.studentName}</span><span><b className="text-white">Matrícula:</b> {grade.credential}</span><span><b className="text-white">Fecha:</b> {new Date(grade.submittedAt).toLocaleString('es-MX')}</span></div></div><div className="panel-card"><div className="mb-5 flex items-center gap-3"><div className="icon-tile bg-[#0288D1]/10 text-[#01579B]"><FileText size={19} /></div><div><p className="eyebrow">Examen contestado</p><h2 className="section-subtitle">Desglose de respuestas</h2></div></div><div className="space-y-3">{answeredQuestions.map((question, index) => { const answer = grade.answers[question.id] || 'Sin respuesta'; const correct = scoreQuestion(question, grade.answers[question.id]) === 1; const answerLabel = question.type === 'multiple' || question.type === 'matching' ? question.options[Number(answer)] || answer : answer; return <div key={question.id} className={`rounded-2xl border p-4 ${correct ? 'border-[#4CAF50]/40 bg-[#4CAF50]/5' : 'border-[#E65100]/30 bg-[#E65100]/5'}`}><div className="flex items-start gap-3"><span className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-extrabold text-white ${correct ? 'bg-[#4CAF50]' : 'bg-[#E65100]'}`}>{correct ? <Check size={14} /> : index + 1}</span><div className="min-w-0"><p className="font-bold text-slate-900">{index + 1}. {question.prompt}</p><p className="mt-2 text-sm text-slate-600"><b>Respuesta seleccionada:</b> {answerLabel}</p>{!correct && <p className="mt-1 text-xs font-semibold text-[#E65100]">Respuesta esperada: {question.type === 'open' ? question.keywords.join(', ') : question.type === 'multiple' || question.type === 'matching' ? question.options[Number(question.correctAnswer)] : question.correctAnswer}</p>}</div></div></div>; })}</div></div></div><button className="primary-button mx-auto print:hidden" onClick={() => window.print()}><FileText size={17} />Imprimir / Descargar examen PDF</button></section>;
+}
+
+function EmptyState({ icon, title, description }: { icon: React.ReactNode; title: string; description: string }) {
+  return <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-5 py-10 text-center"><div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-white text-[#0288D1] shadow-sm">{icon}</div><h3 className="mt-3 font-extrabold text-slate-800">{title}</h3><p className="mt-1 text-sm text-slate-500">{description}</p></div>;
+}
+
+export default App;
